@@ -1,25 +1,94 @@
-.vs/HRAnalysis/FileContentIndex/21a10f15-1717-43ee-8c11-f479ec3bca09.vsidx
-.vs/HRAnalysis/FileContentIndex/330352a7-0b4d-4b3d-bc8f-4bc84bf55bee.vsidx
-.vs/HRAnalysis/FileContentIndex/3f8c9069-105c-4b76-a436-d023aac865e2.vsidx
-.vs/HRAnalysis/FileContentIndex/4aefd061-bc86-4954-a9d0-b1b44f20fea7.vsidx
-.vs/HRAnalysis/FileContentIndex/97538ff0-e48e-4181-b492-41a68512a597.vsidx
-.vs/HRAnalysis/FileContentIndex/bff62555-40ed-49ed-9df4-41bee70f551b.vsidx
-.vs/HRAnalysis/v17/.futdcache.v2
-.vs/HRAnalysis/v17/.suo
-.vs/HRAnalysis/v17/DocumentLayout.backup.json
-.vs/HRAnalysis/v17/DocumentLayout.json
-HRAnalysis/bin/Debug/net6.0/HRAnalysis.dll
-HRAnalysis/bin/Debug/net6.0/HRAnalysis.exe
-HRAnalysis/bin/Debug/net6.0/HRAnalysis.pdb
-HRAnalysis/Controllers/AttKesalahanController.cs
-HRAnalysis/Models/ViewModel/AttKesalahanResultViewModel.cs
-HRAnalysis/Models/ViewModel/AttKesalahanSearchViewModel.cs
-HRAnalysis/obj/Debug/net6.0/apphost.exe
-HRAnalysis/obj/Debug/net6.0/HRAnalysis.AssemblyInfo.cs
-HRAnalysis/obj/Debug/net6.0/HRAnalysis.AssemblyInfoInputs.cache
-HRAnalysis/obj/Debug/net6.0/HRAnalysis.csproj.FileListAbsolute.txt
-HRAnalysis/obj/Debug/net6.0/HRAnalysis.dll
-HRAnalysis/obj/Debug/net6.0/HRAnalysis.pdb
-HRAnalysis/obj/Debug/net6.0/HRAnalysis.sourcelink.json
-HRAnalysis/obj/Debug/net6.0/ref/HRAnalysis.dll
-HRAnalysis/obj/Debug/net6.0/refint/HRAnalysis.dll
+## Build results
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+[Ww][Ii][Nn]32/
+[Aa][Rr][Mm]/
+[Aa][Rr][Mm]64/
+bld/
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+[Oo]ut/
+
+## Visual Studio
+.vs/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+
+## MSBuild
+*.build.csdef
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+## NuGet
+**/[Pp]ackages/*
+!**/[Pp]ackages/build/
+*.nupkg
+!**/[Pp]ackages/**/*.nupkg
+**/[Pp]ackages/repositories.config
+!*.[Pp]ackages/
+
+## NuGet v3 lock file
+packages.lock.json
+
+## Caches
+*.VisualState.xml
+TestResult.xml
+[Tt]est[Rr]esult*/
+[Dd]ebugPublic/
+[Rr]eleases/
+
+## Publish profiles (keep .pubxml, ignore user-specific)
+*.pubxml.user
+
+## Build cache / logs
+*.GeneratedMSBuildEditorConfig.editorconfig
+*.assets.cache
+*.csproj.AssemblyReference.cache
+*.pidb
+*.svclog
+*.scc
+
+## Rider / JetBrains
+.idea/
+*.sln.iml
+
+## VS Code
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.code-workspace
+
+## Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+[Dd]esktop.ini
+$RECYCLE.BIN/
+
+## macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+## dotnet tools
+!.config/dotnet-tools.json
+
+## User secrets
+secrets.json
+
+## ASP.NET Scaffolding
+ScaffoldingReadMe.txt
+
+## Publish output
+[Pp]ublish/
+PublishScripts/
