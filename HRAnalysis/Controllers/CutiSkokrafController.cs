@@ -23,7 +23,7 @@ namespace HRAnalysis.Controllers
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
-                _context.Database.SetCommandTimeout(300); // 5 minutes
+                _context.Database.SetCommandTimeout(120);
 
                 // 1. Insert into tbl_ATTSemakanV1
                 var insertSql = @"

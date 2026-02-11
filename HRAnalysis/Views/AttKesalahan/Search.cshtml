@@ -10,106 +10,7 @@
     </div>
 } *@
 
-<style>
-
-    /* Table Responsive Enhancements */
-    .table-responsive {
-        overflow-x: auto !important;
-        -webkit-overflow-scrolling: touch;
-    }
-
-        .table-responsive table {
-            white-space: nowrap;
-        }
-
-        .table-responsive td,
-        .table-responsive th {
-            white-space: nowrap;
-            min-width: 100px;
-        }
-
-            /* Specific column widths */
-            .table-responsive th:first-child,
-            .table-responsive td:first-child {
-                min-width: 80px; /* ID Staf */
-            }
-
-            .table-responsive th:nth-child(2),
-            .table-responsive td:nth-child(2) {
-                min-width: 150px; /* Nama */
-            }
-
-    .semakan-link {
-        color: #0d6efd;
-        cursor: pointer;
-        transition: all 0.2s ease;
-    }
-
-        .semakan-link:hover {
-            color: #0b5ed7;
-            text-decoration: underline !important;
-        }
-
-    .semakan-details .form-control-plaintext {
-        padding: 0.375rem 0;
-        font-weight: 500;
-    }
-
-    .semakan-details .form-label {
-        font-size: 0.875rem;
-        margin-bottom: 0.25rem;
-    }
-
-    .modal-body {
-        min-height: 200px;
-    }
-</style>
-<style>
-    /* Global Loading Overlay */
-    .loading-overlay {
-        position: fixed;
-        top: 0;
-        left: 0;
-        width: 100%;
-        height: 100%;
-        background-color: rgba(0, 0, 0, 0.5);
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        z-index: 9999;
-    }
-
-    .loading-spinner {
-        background-color: white;
-        padding: 30px;
-        border-radius: 10px;
-        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
-        text-align: center;
-    }
-
-    /* Button Loading State */
-    .btn-loading {
-        position: relative;
-        pointer-events: none;
-    }
-
-        .btn-loading .btn-text {
-            opacity: 0;
-        }
-
-        .btn-loading .spinner-border {
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            transform: translate(-50%, -50%);
-            width: 1rem;
-            height: 1rem;
-        }
-
-    .hidden {
-        display: none !important;
-    }
-</style>
+<link rel="stylesheet" href="~/css/search.css" />
 
 <div id="globalLoading" class="loading-overlay hidden">
     <div class="loading-spinner">
@@ -252,9 +153,9 @@
     </div>
 }
 
-<script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
 <script>
     let staffDataTimeout;
+    let staffAbortController;
 
     $(document).ready(function () {
         $('#syarikatDropdown, #jabatanDropdown, #bahagianDropdown').on('change', function () {
@@ -265,11 +166,15 @@
         updateSelectedDisplay();
     });
 
-    // New function to fetch staff data by ID
+    // Fetch staff data by ID with debounce and request cancellation
     function fetchStaffData(idStaff) {
         // Clear previous timeout
         if (staffDataTimeout) {
             clearTimeout(staffDataTimeout);
+        }
+        // Cancel previous in-flight request
+        if (staffAbortController) {
+            staffAbortController.abort();
         }
 
         // Hide previous results
@@ -283,29 +188,35 @@
         // Show loading indicator
         $('#idStaffLoading').show();
 
-        // Set timeout to avoid too many requests
+        // Debounce with 500ms delay
         staffDataTimeout = setTimeout(function () {
+            staffAbortController = new AbortController();
             $.ajax({
                 url: '@Url.Action("GetStaffById", "AttKesalahan")',
                 type: 'GET',
                 data: { idStaff: idStaff.trim() },
+                beforeSend: function (jqXHR) {
+                    staffAbortController.signal.addEventListener('abort', function () {
+                        jqXHR.abort();
+                    });
+                },
                 success: function (data) {
                     $('#idStaffLoading').hide();
 
                     if (data.success && data.staff) {
                         displayStaffInfo(data.staff);
-                        // Optional: Auto-fill other fields
                         autoFillFields(data.staff);
                     } else {
                         showStaffError(data.message || 'ID Staf tidak dijumpai');
                     }
                 },
-                error: function () {
+                error: function (jqXHR, textStatus) {
+                    if (textStatus === 'abort') return;
                     $('#idStaffLoading').hide();
                     showStaffError('Ralat semasa mencari data staf');
                 }
             });
-        }, 500); // 500ms delay
+        }, 500);
     }
 
     function displayStaffInfo(staff) {
@@ -346,8 +257,8 @@
             $('#bahagianDropdown').val(staff.bahagian);
         }
 
-        // Trigger change event to update dependent dropdowns
-        $('#syarikatDropdown, #jabatanDropdown, #bahagianDropdown').trigger('change');
+        // Update dropdowns once (not 3 separate triggers)
+        updateAllDropdowns();
     }
 
     function updateAllDropdowns() {
@@ -404,18 +315,18 @@
         updateSelectedDisplay();
     }
 
+    let filterUsersTimeout;
     function filterUsers() {
-        var searchText = document.getElementById('userSearchBox').value.toLowerCase();
-        var checkboxItems = document.querySelectorAll('.user-checkbox-item');
+        clearTimeout(filterUsersTimeout);
+        filterUsersTimeout = setTimeout(function () {
+            var searchText = document.getElementById('userSearchBox').value.toLowerCase();
+            var checkboxItems = document.querySelectorAll('.user-checkbox-item');
 
-        checkboxItems.forEach(function (item) {
-            var name = item.getAttribute('data-name');
-            if (name.includes(searchText)) {
-                item.style.display = 'block';
-            } else {
-                item.style.display = 'none';
-            }
-        });
+            checkboxItems.forEach(function (item) {
+                var name = item.getAttribute('data-name');
+                item.style.display = name.includes(searchText) ? 'block' : 'none';
+            });
+        }, 200);
     }
 
     function selectAllUsers() {
@@ -607,7 +518,7 @@
                 </div>
 
                 <!-- Form 2: Senarai Permohonan -->
-                <form asp-controller="SemakanPage" asp-action="Semakan" method="get" target="_blank">
+                <form asp-controller="SemakanPage" asp-action="Semakan" method="get" target="_blank" id="senaraiForm1">
                     <input type="hidden" name="searchIdStaff" value="@Model.SearchIdStaff" />
                     <input type="hidden" name="searchNama" value="@Model.SearchNama" />
                     <input type="hidden" name="dateFrom" value="@(Model.DateFrom?.ToString("yyyy-MM-dd"))" />
@@ -635,15 +546,12 @@
                     </button>
                 </form>
 
-
-
                 <script>
-                    const form = document.querySelector("form");
-                    form.addEventListener("submit", function () {
-                        const spinner = form.querySelector(".spinner-border");
-                        const btnText = form.querySelector(".btn-text");
-                        spinner.classList.remove("d-none");
-                        btnText.classList.add("d-none");
+                    document.getElementById('senaraiForm1').addEventListener("submit", function () {
+                        var spinner = this.querySelector(".spinner-border");
+                        var btnText = this.querySelector(".btn-text");
+                        if (spinner) spinner.classList.remove("d-none");
+                        if (btnText) btnText.classList.add("d-none");
                     });
                 </script>
 
@@ -763,44 +671,44 @@
                     </div>
                 </div>
 
-                <!-- jQuery -->
-                <script src="https://cdnjs.cloudflare.com/ajax/libs/jquery/3.7.1/jquery.min.js"></script>
-
-                <!-- Bootstrap JS -->
-                <script src="https://cdnjs.cloudflare.com/ajax/libs/bootstrap/5.3.0/js/bootstrap.bundle.min.js"></script>
-
                 <script>
                     $(document).ready(function () {
                         let allRows = [];
                         let filteredRows = [];
+                        let rowTextCache = [];
                         let currentPage = 1;
                         let rowsPerPage = 10;
                         let currentSort = { column: -1, direction: 'asc' };
+                        let searchTimer;
 
                         // Initialize
                         function init() {
-                            // Store all rows
+                            // Store all rows and pre-cache text
                             $('#tableBody tr').each(function () {
                                 allRows.push($(this));
+                                rowTextCache.push($(this).text().toLowerCase());
                             });
                             filteredRows = [...allRows];
                             updateTable();
                         }
 
-                        // Search functionality
+                        // Search functionality with debounce
                         $('#searchInput').on('keyup', function () {
-                            const searchTerm = $(this).val().toLowerCase();
+                            clearTimeout(searchTimer);
+                            searchTimer = setTimeout(function () {
+                                const searchTerm = $('#searchInput').val().toLowerCase();
 
-                            if (searchTerm === '') {
-                                filteredRows = [...allRows];
-                            } else {
-                                filteredRows = allRows.filter(function (row) {
-                                    return row.text().toLowerCase().includes(searchTerm);
-                                });
-                            }
+                                if (searchTerm === '') {
+                                    filteredRows = [...allRows];
+                                } else {
+                                    filteredRows = allRows.filter(function (row, index) {
+                                        return rowTextCache[index].includes(searchTerm);
+                                    });
+                                }
 
-                            currentPage = 1;
-                            updateTable();
+                                currentPage = 1;
+                                updateTable();
+                            }, 300);
                         });
 
                         // Entries per page change
@@ -855,7 +763,7 @@
                             });
                         }
 
-                        // Update table display
+                        // Update table display using CSS visibility instead of DOM manipulation
                         function updateTable() {
                             const totalRows = filteredRows.length;
 
@@ -875,12 +783,10 @@
                             const startIndex = rowsPerPage === -1 ? 0 : (currentPage - 1) * rowsPerPage;
                             const endIndex = rowsPerPage === -1 ? totalRows : Math.min(startIndex + rowsPerPage, totalRows);
 
-                            // Clear table body
-                            $('#tableBody').empty();
-
-                            // Add visible rows
+                            // Toggle row visibility instead of removing/re-adding DOM nodes
+                            allRows.forEach(row => row[0].style.display = 'none');
                             for (let i = startIndex; i < endIndex; i++) {
-                                $('#tableBody').append(filteredRows[i]);
+                                filteredRows[i][0].style.display = '';
                             }
 
                             // Update info
@@ -950,13 +856,6 @@
         </div>
 
 }
-
-<!-- DataTables CSS -->
-<link rel="stylesheet" type="text/css" href="https://cdn.datatables.net/1.13.7/css/dataTables.bootstrap5.min.css">
-
-<!-- DataTables JS -->
-<script type="text/javascript" charset="utf8" src="https://cdn.datatables.net/1.13.7/js/jquery.dataTables.min.js"></script>
-<script type="text/javascript" charset="utf8" src="https://cdn.datatables.net/1.13.7/js/dataTables.bootstrap5.min.js"></script>
 
 <script>
     // Initialize DataTables when page loads
@@ -1072,20 +971,6 @@
                     <div class="table-responsive" style="overflow-x: auto;">
                         <table id="attendanceTable" class="table table-striped table-hover" style="min-width: 800px;">
                             <thead class="table">
-                                <style>
-                                    .minimal-sort-btn {
-                                        background: none;
-                                        border: none;
-                                        color: black;
-                                        font-weight: bold;
-                                        cursor: pointer;
-                                    }
-
-                                    .selected-user-row {
-                                        background-color: #e8f4f8 !important;
-                                        border-left: 4px solid #0d6efd;
-                                    }
-                                </style>
                                 <tr>
                                     <th><button class="btn btn-link p-0 text-decoration-none minimal-sort-btn attendance-sort-btn" data-column="0">ID Staf <i class="fas fa-sort"></i></button></th>
                                     <th><button class="btn btn-link p-0 text-decoration-none minimal-sort-btn attendance-sort-btn" data-column="1">Nama <i class="fas fa-sort"></i></button></th>
@@ -1274,7 +1159,7 @@
                 </form>
 
                 <!-- Form 2: Senarai Permohonan -->
-                <form asp-controller="SemakanPage" asp-action="Semakan" method="get" target="_blank">
+                <form asp-controller="SemakanPage" asp-action="Semakan" method="get" target="_blank" id="senaraiForm2">
                     <input type="hidden" name="searchIdStaff" value="@Model.SearchIdStaff" />
                     <input type="hidden" name="searchNama" value="@Model.SearchNama" />
                     <input type="hidden" name="dateFrom" value="@(Model.DateFrom?.ToString("yyyy-MM-dd"))" />
@@ -1296,16 +1181,14 @@
                     </button>
                 </form>
 
-
                 <script>
-    const form = document.querySelector("form");
-    form.addEventListener("submit", function () {
-        const spinner = form.querySelector(".spinner-border");
-        const btnText = form.querySelector(".btn-text");
-        spinner.classList.remove("d-none");
-        btnText.classList.add("d-none");
-    });
-</script>
+                    document.getElementById('senaraiForm2').addEventListener("submit", function () {
+                        var spinner = this.querySelector(".spinner-border");
+                        var btnText = this.querySelector(".btn-text");
+                        if (spinner) spinner.classList.remove("d-none");
+                        if (btnText) btnText.classList.add("d-none");
+                    });
+                </script>
 
 
             </div>
@@ -1650,33 +1533,6 @@
         if (text) text.style.opacity = '1';
     }
 
-    // For AJAX requests (if you want to use AJAX instead of form submission)
-    function performAjaxSearch() {
-        const formData = new FormData(document.getElementById('searchForm'));
-
-        showGlobalLoading();
-        showButtonLoading(document.getElementById('searchBtn'));
-
-        fetch('/AttKesalahan/Search', {
-            method: 'POST',
-            body: formData
-        })
-            .then(response => response.text())
-            .then(html => {
-                // Update the page content with the returned HTML
-                document.body.innerHTML = html;
-            })
-            .catch(error => {
-                console.error('Error:', error);
-                alert('An error occurred while searching. Please try again.');
-            })
-            .finally(() => {
-                hideGlobalLoading();
-                hideButtonLoading(document.getElementById('searchBtn'));
-            });
-    }
-
-
     function initializeTable(tableType) {
         const table = document.getElementById(tableType + 'Table');
         const tbody = document.getElementById(tableType + 'TableBody');
@@ -1693,16 +1549,21 @@
         let entriesPerPage = 10;
         let sortColumn = -1;
         let sortDirection = 'asc';
+        let searchDebounceTimer;
+
+        // Pre-cache lowercased text for each row (avoids recalculating on every search)
+        const rowTextCache = allRows.map(row => row.textContent.toLowerCase());
 
         // Additional filter for attendance table
         const statusFilter = tableType === 'attendance' ? document.getElementById('statusFilter') : null;
         // Additional filter for kesalahan table
         const jenisFilter = tableType === 'kesalahan' ? document.getElementById('jenisFilter') : null;
 
-        // Search functionality
+        // Search functionality with debounce
         if (searchInput) {
             searchInput.addEventListener('input', function () {
-                filterTable();
+                clearTimeout(searchDebounceTimer);
+                searchDebounceTimer = setTimeout(filterTable, 300);
             });
         }
 
@@ -1752,9 +1613,8 @@
         function filterTable() {
             const searchTerm = searchInput ? searchInput.value.toLowerCase() : '';
 
-            filteredRows = allRows.filter(row => {
-                const text = row.textContent.toLowerCase();
-                const matchesSearch = !searchTerm || text.includes(searchTerm);
+            filteredRows = allRows.filter((row, index) => {
+                const matchesSearch = !searchTerm || rowTextCache[index].includes(searchTerm);
                 let matchesFilter = true;
 
                 // Attendance filter
@@ -1871,25 +1731,27 @@
         function displayTable() {
             if (!tbody) return;
 
-            // Clear tbody
-            tbody.innerHTML = '';
-
             // Calculate pagination
             const totalRows = filteredRows.length;
             const totalPages = entriesPerPage === -1 ? 1 : Math.ceil(totalRows / entriesPerPage);
             const startIndex = entriesPerPage === -1 ? 0 : (currentPage - 1) * entriesPerPage;
             const endIndex = entriesPerPage === -1 ? totalRows : Math.min(startIndex + entriesPerPage, totalRows);
 
-            // Display rows
-            for (let i = startIndex; i < endIndex; i++) {
-                if (filteredRows[i]) {
-                    tbody.appendChild(filteredRows[i].cloneNode(true));
-                }
-            }
+            // Use a Set for O(1) lookup of visible rows
+            const visibleSet = new Set(filteredRows.slice(startIndex, endIndex));
+
+            // Toggle display instead of destroying/rebuilding DOM
+            allRows.forEach(row => {
+                row.style.display = visibleSet.has(row) ? '' : 'none';
+            });
 
             // Update info
             if (tableInfo) {
-                tableInfo.textContent = `Showing ${startIndex + 1} to ${endIndex} of ${totalRows} entries`;
+                if (totalRows === 0) {
+                    tableInfo.textContent = 'Showing 0 to 0 of 0 entries';
+                } else {
+                    tableInfo.textContent = `Showing ${startIndex + 1} to ${endIndex} of ${totalRows} entries`;
+                }
             }
 
             // Update pagination

@@ -224,7 +224,6 @@ namespace HRAnalysis.Controllers
                             await _context.SaveChangesAsync();
                             insertedCutiSkokrafCount++;
 
-                            System.Diagnostics.Debug.WriteLine($"✅ Created new semakan record: {match.IdStaff} | {match.TarikhMula:yyyy-MM-dd} to {match.TarikhTamat:yyyy-MM-dd} | Processing Date: {match.Trk:yyyy-MM-dd} | IdAplikasi: {match.IdAplikasi}");
                         }
                         else
                         {
@@ -272,7 +271,6 @@ namespace HRAnalysis.Controllers
                             {
                                 _context.tbl_ATTSemakanV1.Update(existingSemakan);
                                 await _context.SaveChangesAsync();
-                                System.Diagnostics.Debug.WriteLine($"🔄 Updated existing semakan record: {match.IdStaff} | {match.TarikhMula:yyyy-MM-dd} | IdAplikasi: {match.IdAplikasi}");
                             }
                         }
 
@@ -289,7 +287,6 @@ namespace HRAnalysis.Controllers
 
                         if (hasDuplicateDate)
                         {
-                            System.Diagnostics.Debug.WriteLine($"⚠️ Duplicate date detected for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                         }
 
                         var kesalahanRecords = await _context.tbl_ATTKesalahan
@@ -308,14 +305,12 @@ namespace HRAnalysis.Controllers
                                 kesalahan.IdSemakan = null;
                                 kesalahan.Exclude = null;
 
-                                System.Diagnostics.Debug.WriteLine($"🔄 Duplicate date - NOT linking kesalahan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: NULL | Exclude: False");
                             }
                             else
                             {
                                 kesalahan.IdSemakan = semakanRecord.IdSemakan;
                                 kesalahan.Exclude = true;
 
-                                System.Diagnostics.Debug.WriteLine($"🔄 Normal processing - linking kesalahan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: {kesalahan.IdSemakan} | Exclude: True");
                             }
 
                             // Update staff details if missing
@@ -330,7 +325,6 @@ namespace HRAnalysis.Controllers
                         if (kesalahanRecords.Any())
                         {
                             await _context.SaveChangesAsync();
-                            System.Diagnostics.Debug.WriteLine($"✅ Updated {kesalahanRecords.Count} kesalahan records for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                         }
 
                         // ✅ CHECK IF ATTENDANCE IS BETTER THAN EXPECTED (SHOULD REMOVE RECORDS) - Only if NOT duplicate date
@@ -346,9 +340,6 @@ namespace HRAnalysis.Controllers
                             if (cameEarlier && leftLater)
                             {
                                 shouldRemoveRecord = true;
-                                System.Diagnostics.Debug.WriteLine($"🧹 Staff performed better than expected - will remove records: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
-                                System.Diagnostics.Debug.WriteLine($"   Expected: In={match.ValInNew}, Out={match.ValOutNew}");
-                                System.Diagnostics.Debug.WriteLine($"   Actual: In={match.ACTValInNew}, Out={match.ACTValOutNew}");
                             }
                         }
 
@@ -366,13 +357,11 @@ namespace HRAnalysis.Controllers
                             {
                                 _context.tbl_ATTKesalahan.RemoveRange(kesalahanToRemove);
                                 await _context.SaveChangesAsync();
-                                System.Diagnostics.Debug.WriteLine($"🗑️ Removed {kesalahanToRemove.Count} kesalahan records for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                             }
 
                             // ✅ REMOVE SEMAKAN RECORD
                             _context.tbl_ATTSemakanV1.Remove(semakanRecord);
                             await _context.SaveChangesAsync();
-                            System.Diagnostics.Debug.WriteLine($"🗑️ Removed semakan record for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                         }
                         else
                         {
@@ -389,7 +378,6 @@ namespace HRAnalysis.Controllers
                                 if (cameEarlier && leftLater)
                                 {
                                     // Staff performed better than expected - keep IdSemakan and set Exclude = true
-                                    System.Diagnostics.Debug.WriteLine($"✅ Staff performed better than expected: {match.IdStaff} | {match.Trk:yyyy-MM-dd} - keeping IdSemakan and setting Exclude = true");
 
                                     // Update existing kesalahan records to keep IdSemakan and set Exclude = true
                                     var existingKesalahan = await _context.tbl_ATTKesalahan
@@ -455,7 +443,6 @@ namespace HRAnalysis.Controllers
                                                 IdProfile = SelectedRecordId
                                             });
 
-                                            System.Diagnostics.Debug.WriteLine($"🚨 Will create penalty record: {match.IdStaff} | {match.Trk:yyyy-MM-dd} | {jenisKesalahan} | Violation: {violation} minutes");
                                         }
                                     }
 
@@ -500,7 +487,6 @@ namespace HRAnalysis.Controllers
                                                 IdProfile = SelectedRecordId
                                             });
 
-                                            System.Diagnostics.Debug.WriteLine($"🚨 Will create penalty record: {match.IdStaff} | {match.Trk:yyyy-MM-dd} | {jenisKesalahan} | Violation: {violation} minutes");
                                         }
                                     }
 
@@ -510,18 +496,15 @@ namespace HRAnalysis.Controllers
                                         _context.tbl_ATTKesalahan.AddRange(penaltyRecords);
                                         await _context.SaveChangesAsync();
 
-                                        System.Diagnostics.Debug.WriteLine($"✅ Created {penaltyRecords.Count} penalty records for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                                     }
                                 }
                             }
                             else if (match.BilHari == 1.0)
                             {
                                 // For full day leave, no penalty records should be created
-                                System.Diagnostics.Debug.WriteLine($"ℹ️ Full day leave - no penalty calculation needed: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
                             }
                             else if (hasDuplicateDate)
                             {
-                                System.Diagnostics.Debug.WriteLine($"ℹ️ Duplicate date detected - penalty calculation skipped: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
                             }
                         }
                     }
@@ -541,7 +524,6 @@ namespace HRAnalysis.Controllers
 
                         if (semakan == null)
                         {
-                            System.Diagnostics.Debug.WriteLine($"⚠️ Skipping Ponteng Separuh Hari record with no matching semakan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd}");
                             continue;
                         }
 
@@ -580,7 +562,6 @@ namespace HRAnalysis.Controllers
 
                                     newKesalahanRecords.Add(datangLewatRecord);
 
-                                    System.Diagnostics.Debug.WriteLine($"🔄 Keeping Ponteng Separuh Hari (TimeIn) with IdSemakan and Exclude=True, adding Datang Lewat record: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | Violation: {violation} minutes");
                                 }
                                 // If violation > 120, keep as "Ponteng Separuh Hari (TimeIn)" with existing IdSemakan and Exclude
                             }
@@ -589,7 +570,6 @@ namespace HRAnalysis.Controllers
                                 // Actual time is better than expected, keep IdSemakan and set Exclude = True
                                 kesalahan.IdSemakan = semakan.IdSemakan;
                                 kesalahan.Exclude = true;
-                                System.Diagnostics.Debug.WriteLine($"🔄 Keeping IdSemakan and setting Exclude=True for improved performance: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan}");
                             }
                         }
 
@@ -625,7 +605,6 @@ namespace HRAnalysis.Controllers
 
                                     newKesalahanRecords.Add(balikAwalRecord);
 
-                                    System.Diagnostics.Debug.WriteLine($"🔄 Keeping Ponteng Separuh Hari (TimeOut) with IdSemakan and Exclude=True, adding Balik Awal record: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | Violation: {violation} minutes");
                                 }
                                 // If violation > 120, keep as "Ponteng Separuh Hari (TimeOut)" with existing IdSemakan and Exclude
                             }
@@ -634,7 +613,6 @@ namespace HRAnalysis.Controllers
                                 // Actual time is better than expected, keep IdSemakan and set Exclude = True
                                 kesalahan.IdSemakan = semakan.IdSemakan;
                                 kesalahan.Exclude = true;
-                                System.Diagnostics.Debug.WriteLine($"🔄 Keeping IdSemakan and setting Exclude=True for improved performance: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan}");
                             }
                         }
 
@@ -645,15 +623,11 @@ namespace HRAnalysis.Controllers
                         if (newKesalahanRecords.Any())
                         {
                             _context.tbl_ATTKesalahan.AddRange(newKesalahanRecords);
-                            System.Diagnostics.Debug.WriteLine($"✅ Added {newKesalahanRecords.Count} new kesalahan records for {kesalahan.IdStaff} on {kesalahan.Trk:yyyy-MM-dd}");
                         }
 
                         await _context.SaveChangesAsync();
                     }
 
-                    System.Diagnostics.Debug.WriteLine($"📊 Cuti Skokraf Processing Summary:");
-                    System.Diagnostics.Debug.WriteLine($"   - New semakan records created: {insertedCutiSkokrafCount}");
-                    System.Diagnostics.Debug.WriteLine($"   - Kesalahan records updated: {updatedCount}");
 
                     await transaction.CommitAsync();
 

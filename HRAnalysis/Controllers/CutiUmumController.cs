@@ -24,15 +24,30 @@ namespace HRAnalysis.Controllers
                 return RedirectToAction("Index");
             }
 
-            // Retrieve kesalahan records for the staff
-            var kesalahanList = _context.tbl_ATTKesalahan
-                .Where(k => k.IdStaff.Trim().ToLower() == idStaff.Trim().ToLower())
-                .ToList();
+            var trimmedIdStaff = idStaff.Trim();
 
-            // Retrieve tugasan records for the staff
-            var tugasanList = _context.v_HRA_ATTSemakan_BorangTugasan
-                .Where(t => t.NoPekerja.Trim().ToLower() == idStaff.Trim().ToLower())
-                .ToList();
+            // Retrieve kesalahan records for the staff (async, no Trim/ToLower on entity)
+            var kesalahanList = await _context.tbl_ATTKesalahan
+                .Where(k => k.IdStaff == trimmedIdStaff)
+                .ToListAsync();
+
+            // Retrieve tugasan records for the staff (async, no Trim/ToLower on entity)
+            var tugasanList = await _context.v_HRA_ATTSemakan_BorangTugasan
+                .Where(t => t.NoPekerja == trimmedIdStaff)
+                .ToListAsync();
+
+            // Pre-fetch ALL existing semakan records for this staff into a dictionary
+            // keyed by (IdStaff, Trk.Date) to avoid N+1 queries inside the nested loop
+            var existingSemakanList = await _context.tbl_ATTSemakanV1
+                .Where(s => s.IdStaff == trimmedIdStaff)
+                .ToListAsync();
+
+            var existingSemakanDict = existingSemakanList
+                .GroupBy(s => new { s.IdStaff, TrkDate = s.Trk.Date })
+                .ToDictionary(
+                    g => g.Key,
+                    g => g.First()
+                );
 
             bool isFound = false;
 
@@ -44,9 +59,9 @@ namespace HRAnalysis.Controllers
                     {
                         isFound = true;
 
-                        // Check if already exists in tbl_ATTSemakanV1
-                        var existingRecord = _context.tbl_ATTSemakanV1
-                            .FirstOrDefault(s => s.IdStaff.Trim().ToLower() == idStaff.Trim().ToLower() && s.Trk.Date == tugasan.TarikhMula.Date);
+                        // Look up from pre-fetched dictionary instead of querying DB
+                        var lookupKey = new { IdStaff = trimmedIdStaff, TrkDate = tugasan.TarikhMula.Date };
+                        existingSemakanDict.TryGetValue(lookupKey, out var existingRecord);
 
                         if (existingRecord != null)
                         {
@@ -65,7 +80,7 @@ namespace HRAnalysis.Controllers
                             // Add new record
                             var newRecord = new tbl_ATTSemakanV1
                             {
-                                IdStaff = idStaff,
+                                IdStaff = trimmedIdStaff,
                                 Name = kesalahan.Name,
                                 Trk = tugasan.TarikhMula,
                                 AplikasiName = "Borang Tugasan",
@@ -76,16 +91,18 @@ namespace HRAnalysis.Controllers
                                 BilHari = (float)(tugasan.TarikhTamat - tugasan.TarikhMula).TotalDays + 1
                             };
                             await _context.tbl_ATTSemakanV1.AddAsync(newRecord);
-                        }
 
-                        // Save after each match (optional) or save once after all loops
-                        await _context.SaveChangesAsync();
+                            // Add to dictionary so subsequent iterations see it
+                            existingSemakanDict[lookupKey] = newRecord;
+                        }
                     }
                 }
             }
 
+            // Batch save: single SaveChangesAsync call after all loops
             if (isFound)
             {
+                await _context.SaveChangesAsync();
                 TempData["Message"] = "Staff Match Found and Processed!";
             }
             else
@@ -123,12 +140,28 @@ namespace HRAnalysis.Controllers
                                           Catatan = "Cuti Umum"
                                       };
 
-                    foreach (var record in await cutiMatches.ToListAsync())
+                    var cutiMatchList = await cutiMatches.ToListAsync();
+
+                    // Pre-fetch existing semakan records for "Cuti Umum" to avoid N+1 AnyAsync calls
+                    var cutiStaffIds = cutiMatchList.Select(r => r.idstaff).Distinct().ToList();
+                    var existingCutiSemakan = await _context.tbl_ATTSemakan
+                        .Where(x => cutiStaffIds.Contains(x.IdStaff) && x.Catatan == "Cuti Umum")
+                        .ToListAsync();
+                    var existingCutiSet = new HashSet<(string IdStaff, DateTime TrkDate)>(
+                        existingCutiSemakan.Select(x => (x.IdStaff, x.Trk.Date))
+                    );
+
+                    // Pre-fetch kesalahan records for these staff to avoid N+1 FirstOrDefaultAsync calls
+                    var existingKesalahanForCuti = await _context.tbl_ATTKesalahan
+                        .Where(k => cutiStaffIds.Contains(k.IdStaff))
+                        .ToListAsync();
+                    var kesalahanCutiDict = existingKesalahanForCuti
+                        .GroupBy(k => new { k.IdStaff, TrkDate = k.Trk.Date })
+                        .ToDictionary(g => (g.Key.IdStaff, g.Key.TrkDate), g => g.First());
+
+                    foreach (var record in cutiMatchList)
                     {
-                        bool exists = await _context.tbl_ATTSemakan.AnyAsync(x =>
-                            x.IdStaff == record.idstaff &&
-                            x.Trk.Date == record.Trk.Date &&
-                            x.Catatan == "Cuti Umum");
+                        bool exists = existingCutiSet.Contains((record.idstaff, record.Trk.Date));
 
                         if (!exists)
                         {
@@ -141,24 +174,23 @@ namespace HRAnalysis.Controllers
                             };
 
                             _context.tbl_ATTSemakan.Add(newSemakan);
+                            // Must save here to get the DB-generated IdSemakan
                             await _context.SaveChangesAsync();
 
-                            var existingKesalahan = await _context.tbl_ATTKesalahan
-                                .FirstOrDefaultAsync(k =>
-                                    k.IdStaff == record.idstaff &&
-                                    k.Trk.Date == record.Trk.Date);
-
-                            if (existingKesalahan != null)
+                            if (kesalahanCutiDict.TryGetValue((record.idstaff, record.Trk.Date), out var existingKesalahan))
                             {
                                 existingKesalahan.IdSemakan = newSemakan.IdSemakan;
                                 _context.tbl_ATTKesalahan.Update(existingKesalahan);
-                                await _context.SaveChangesAsync();
                                 updatedCount++;
                             }
 
+                            existingCutiSet.Add((record.idstaff, record.Trk.Date));
                             insertedCutiCount++;
                         }
                     }
+
+                    // Batch save remaining kesalahan updates for cuti
+                    await _context.SaveChangesAsync();
 
                     // === 2. PROCESS BORANG A ===
                     var borangAMatches = from kesalahan in _context.tbl_ATTKesalahan
@@ -177,12 +209,34 @@ namespace HRAnalysis.Controllers
                                              borangA.Catatan
                                          };
 
-                    foreach (var match in await borangAMatches.ToListAsync())
+                    var borangAMatchList = await borangAMatches.ToListAsync();
+
+                    // Pre-fetch existing semakan records to avoid N+1 AnyAsync calls
+                    var borangAStaffIds = borangAMatchList.Select(m => m.IdStaff).Distinct().ToList();
+                    var existingBorangASemakan = await _context.tbl_ATTSemakan
+                        .Where(x => borangAStaffIds.Contains(x.IdStaff) && x.IdAplikasi != null)
+                        .ToListAsync();
+                    var existingBorangASet = new HashSet<(string IdStaff, DateTime TrkDate, int? IdAplikasi)>(
+                        existingBorangASemakan
+                            .Where(x => x.IdAplikasi != null)
+                            .Select(x => (x.IdStaff, x.Trk.Date, x.IdAplikasi))
+                    );
+
+                    // Pre-fetch kesalahan records by Id for updates to avoid N+1 FirstOrDefaultAsync calls
+                    var kesalahanIds = borangAMatchList
+                        .Where(m => m.IdSemakan == null)
+                        .Select(m => m.KesalahanId)
+                        .Distinct()
+                        .ToList();
+                    var kesalahanForBorangA = await _context.tbl_ATTKesalahan
+                        .Where(k => kesalahanIds.Contains(k.Id))
+                        .ToListAsync();
+                    var kesalahanBorangADict = kesalahanForBorangA
+                        .ToDictionary(k => k.Id);
+
+                    foreach (var match in borangAMatchList)
                     {
-                        bool exists = await _context.tbl_ATTSemakan.AnyAsync(x =>
-                            x.IdStaff == match.IdStaff &&
-                            x.Trk.Date == match.Trk.Date &&
-                            x.IdAplikasi == match.IdAplikasi);
+                        bool exists = existingBorangASet.Contains((match.IdStaff, match.Trk.Date, match.IdAplikasi));
 
                         if (!exists)
                         {
@@ -197,25 +251,26 @@ namespace HRAnalysis.Controllers
                             };
 
                             _context.tbl_ATTSemakan.Add(newSemakan);
+                            // Must save here to get the DB-generated IdSemakan
                             await _context.SaveChangesAsync();
 
                             if (match.IdSemakan == null)
                             {
-                                var kesalahanToUpdate = await _context.tbl_ATTKesalahan
-                                    .FirstOrDefaultAsync(k => k.Id == match.KesalahanId);
-
-                                if (kesalahanToUpdate != null)
+                                if (kesalahanBorangADict.TryGetValue(match.KesalahanId, out var kesalahanToUpdate))
                                 {
                                     kesalahanToUpdate.IdSemakan = newSemakan.IdSemakan;
                                     _context.tbl_ATTKesalahan.Update(kesalahanToUpdate);
-                                    await _context.SaveChangesAsync();
                                     updatedCount++;
                                 }
                             }
 
+                            existingBorangASet.Add((match.IdStaff, match.Trk.Date, match.IdAplikasi));
                             insertedBorangACount++;
                         }
                     }
+
+                    // Batch save remaining kesalahan updates for Borang A
+                    await _context.SaveChangesAsync();
 
                     await transaction.CommitAsync();
                     TempData["Message"] = $"Cuti Umum: {insertedCutiCount} inserted. Borang A: {insertedBorangACount} inserted. {updatedCount} records updated.";

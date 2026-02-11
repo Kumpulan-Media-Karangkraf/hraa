@@ -1,13 +1,13 @@
 ﻿using HRAnalysis.Data;
 using HRAnalysis.Repositories.Abstract;
 using HRAnalysis.Repositories.Implementation;
-using HRAnalysis.Services;
 using Microsoft.EntityFrameworkCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 builder.Services.AddControllersWithViews();
+builder.Services.AddMemoryCache();
 
 // Add session services
 builder.Services.AddDistributedMemoryCache();
@@ -18,18 +18,14 @@ builder.Services.AddSession(options =>
     options.Cookie.IsEssential = true;
 });
 
-
-
 builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
-builder.Services.AddSignalR();
-
+{
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection"));
+    options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+});
 
 // Use stub service instead of real AD service for cross-platform compatibility
 builder.Services.AddScoped<IActiveDirectoryService, StubActiveDirectoryService>();
-
-// Add logging
-builder.Logging.AddConsole();
 
 var app = builder.Build();
 

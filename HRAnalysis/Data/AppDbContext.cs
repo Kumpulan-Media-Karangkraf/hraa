@@ -31,7 +31,21 @@ namespace HRAnalysis.Data
             {
                 entity.HasKey(e => e.Id);
                 entity.Property(e => e.Id)
-                    .UseIdentityColumn(1, 1); // Start at 1, increment by 1
+                    .UseIdentityColumn(1, 1);
+
+                // Composite indexes for common query patterns
+                entity.HasIndex(e => new { e.IdProfile, e.IdStaff, e.Trk })
+                    .HasDatabaseName("IX_ATTKesalahan_Profile_Staff_Trk");
+                entity.HasIndex(e => new { e.IdStaff, e.Trk })
+                    .HasDatabaseName("IX_ATTKesalahan_Staff_Trk");
+            });
+
+            modelBuilder.Entity<tbl_ATTSemakanV1>(entity =>
+            {
+                entity.HasIndex(e => new { e.IdProfile, e.IdStaff, e.Trk })
+                    .HasDatabaseName("IX_ATTSemakanV1_Profile_Staff_Trk");
+                entity.HasIndex(e => new { e.UpdatedBy, e.IdProfile })
+                    .HasDatabaseName("IX_ATTSemakanV1_UpdatedBy_Profile");
             });
         }
 

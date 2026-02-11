@@ -31,7 +31,7 @@ namespace HRAnalysis.Controllers
             int insertedTugasanCount = 0;
             int updatedCount = 0;
             int insertedCutiSkokrafCount = 0;
-            
+
             var loggedInUsername = HttpContext.Session.GetString("Username");
 
 
@@ -48,11 +48,6 @@ namespace HRAnalysis.Controllers
                         await _context.SaveChangesAsync();
                     }
                 }
-                // Optional: handle case where SelectedRecordId is null
-                // else
-                // {
-                //     // Log: "No ProfileId provided for deletion"
-                // }
             }
             catch (Exception ex)
             {
@@ -94,37 +89,40 @@ namespace HRAnalysis.Controllers
                     if (dateTo.HasValue)
                         cutiQuery = cutiQuery.Where(x => x.Trk.Date <= dateTo.Value.Date);
 
-                    // ✅ ADD DEBUGGING TO SEE WHAT'S BEING MATCHED
                     var cutiResults = await cutiQuery.ToListAsync();
-                    Console.WriteLine($"📊 Found {cutiResults.Count} Cuti Umum matches");
+
+                    // Pre-fetch all existing semakan records for Cuti Umum to avoid N+1 queries
+                    var cutiStaffIds = cutiResults.Select(r => r.idstaff).Distinct().ToList();
+                    var cutiDates = cutiResults.Select(r => r.Trk.Date).Distinct().ToList();
+
+                    var existingSemakanCutiAll = await _context.tbl_ATTSemakanV1
+                        .Where(x => cutiStaffIds.Contains(x.IdStaff) &&
+                                    x.AplikasiName == "Cuti Umum" &&
+                                    x.IdProfile == SelectedRecordId)
+                        .ToListAsync();
+
+                    var existingSemakanCutiByUser = existingSemakanCutiAll
+                        .Where(x => x.UpdatedBy == loggedInUsername)
+                        .ToLookup(x => (x.IdStaff, x.Trk.Date));
+
+                    var existingSemakanCutiByOther = existingSemakanCutiAll
+                        .Where(x => x.UpdatedBy != loggedInUsername)
+                        .ToLookup(x => (x.IdStaff, x.Trk.Date));
+
+                    // Pre-fetch all v_HRA_AttKesalahan records for lookup
+                    var allOriginalKesalahanCuti = await _context.v_HRA_AttKesalahan
+                        .Where(v => cutiStaffIds.Contains(v.idstaff))
+                        .ToListAsync();
+                    var originalKesalahanCutiLookup = allOriginalKesalahanCuti
+                        .ToLookup(v => (v.idstaff, v.Tarikh.Date));
 
                     foreach (var record in cutiResults)
                     {
-                        Console.WriteLine($"🔍 Processing Cuti Umum: Staff={record.idstaff}, Date={record.Trk:yyyy-MM-dd}");
-
-                        // ✅ MODIFIED: Check existing semakan with proper date comparison AND UpdatedBy check
-                        var existingSemakan = await _context.tbl_ATTSemakanV1
-                            .FirstOrDefaultAsync(x => x.IdStaff == record.idstaff &&
-                                                      x.Trk.Date == record.Trk.Date &&
-                                                      x.AplikasiName == "Cuti Umum" &&
-                                                        x.IdProfile == SelectedRecordId &&
-                                                      x.UpdatedBy == loggedInUsername); // ✅ Added UpdatedBy check
+                        var key = (record.idstaff, record.Trk.Date);
+                        var existingSemakan = existingSemakanCutiByUser[key].FirstOrDefault();
 
                         if (existingSemakan == null)
                         {
-                            // ✅ Check if there's any existing record with different UpdatedBy
-                            var existingDifferentUser = await _context.tbl_ATTSemakanV1
-                                .FirstOrDefaultAsync(x => x.IdStaff == record.idstaff &&
-                                                          x.Trk.Date == record.Trk.Date &&
-                                                          x.AplikasiName == "Cuti Umum" &&
-                                                            x.IdProfile == SelectedRecordId &&
-                                                          x.UpdatedBy != loggedInUsername);
-
-                            if (existingDifferentUser != null)
-                            {
-                                Console.WriteLine($"⚠️ Found existing record with different UpdatedBy: {existingDifferentUser.UpdatedBy}. Creating new record for {loggedInUsername}");
-                            }
-
                             var newSemakan = new tbl_ATTSemakanV1
                             {
                                 IdStaff = record.idstaff,
@@ -139,9 +137,7 @@ namespace HRAnalysis.Controllers
                             await _context.SaveChangesAsync();
                             insertedCutiCount++;
 
-                            Console.WriteLine($"✅ Created new Cuti Umum semakan: {record.idstaff} | {record.Trk:yyyy-MM-dd} | UpdatedBy: {loggedInUsername} | IdSemakan: {newSemakan.IdSemakan}");
-
-                            // ✅ FIXED: Update ALL kesalahan records for this staff and date that don't have IdSemakan yet
+                            // Update ALL kesalahan records for this staff and date that don't have IdSemakan yet
                             var kesalahanRecords = await _context.tbl_ATTKesalahan
                                 .Where(k => k.IdStaff == record.idstaff &&
                                            k.Trk.Date == record.Trk.Date &&
@@ -149,32 +145,26 @@ namespace HRAnalysis.Controllers
                                            k.IdSemakan == null)
                                 .ToListAsync();
 
-                            Console.WriteLine($"📝 Found {kesalahanRecords.Count} kesalahan records to update for {record.idstaff} on {record.Trk:yyyy-MM-dd}");
-
                             foreach (var kesalahan in kesalahanRecords)
                             {
                                 kesalahan.IdProfile = SelectedRecordId;
                                 kesalahan.IdSemakan = newSemakan.IdSemakan;
                                 kesalahan.Exclude = true;
 
-                                var originalKesalahanRecord = await _context.v_HRA_AttKesalahan
-                                    .FirstOrDefaultAsync(v => v.idstaff == kesalahan.IdStaff && v.Tarikh.Date == kesalahan.Trk.Date);
+                                var originalKesalahanRecord = originalKesalahanCutiLookup[(kesalahan.IdStaff, kesalahan.Trk.Date)].FirstOrDefault();
                                 if (originalKesalahanRecord != null)
                                 {
                                     kesalahan.Syrt = originalKesalahanRecord.Syrt;
                                     kesalahan.Jab = originalKesalahanRecord.Jab;
                                 }
-                                _context.tbl_ATTKesalahan.Update(kesalahan);
                                 updatedCount++;
-
-                                Console.WriteLine($"🔄 Updated kesalahan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: {kesalahan.IdSemakan}");
                             }
+                            if (kesalahanRecords.Any())
+                                _context.tbl_ATTKesalahan.UpdateRange(kesalahanRecords);
                             await _context.SaveChangesAsync();
                         }
                         else
                         {
-                            Console.WriteLine($"ℹ️ Existing Cuti Umum semakan found for current user: {record.idstaff} | {record.Trk:yyyy-MM-dd} | UpdatedBy: {loggedInUsername} | IdSemakan: {existingSemakan.IdSemakan}");
-
                             bool needUpdate = false;
 
                             if (existingSemakan.Name != record.Nama)
@@ -191,12 +181,10 @@ namespace HRAnalysis.Controllers
                             if (needUpdate)
                             {
                                 _context.tbl_ATTSemakanV1.Update(existingSemakan);
-                                await _context.SaveChangesAsync();
                                 updatedCount++;
-                                Console.WriteLine($"🔄 Updated existing Cuti Umum semakan: {record.idstaff} | {record.Trk:yyyy-MM-dd}");
                             }
 
-                            // ✅ FIXED: Update kesalahan records that don't have this IdSemakan yet
+                            // Update kesalahan records that don't have this IdSemakan yet
                             var kesalahanRecords = await _context.tbl_ATTKesalahan
                                 .Where(k => k.IdStaff == record.idstaff &&
                                            k.Trk.Date == record.Trk.Date &&
@@ -204,26 +192,22 @@ namespace HRAnalysis.Controllers
                                            (k.IdSemakan == null || k.IdSemakan != existingSemakan.IdSemakan))
                                 .ToListAsync();
 
-                            Console.WriteLine($"📝 Found {kesalahanRecords.Count} kesalahan records to update for existing semakan {record.idstaff} on {record.Trk:yyyy-MM-dd}");
-
                             foreach (var kesalahan in kesalahanRecords)
                             {
                                 kesalahan.IdSemakan = existingSemakan.IdSemakan;
                                 kesalahan.Exclude = true;
 
-                                // ✅ UPDATE SYRT AND JAB FROM ORIGINAL RECORD
-                                var originalKesalahanRecord = await _context.v_HRA_AttKesalahan
-                                    .FirstOrDefaultAsync(v => v.idstaff == kesalahan.IdStaff && v.Tarikh.Date == kesalahan.Trk.Date);
+                                // UPDATE SYRT AND JAB FROM ORIGINAL RECORD
+                                var originalKesalahanRecord = originalKesalahanCutiLookup[(kesalahan.IdStaff, kesalahan.Trk.Date)].FirstOrDefault();
                                 if (originalKesalahanRecord != null)
                                 {
                                     kesalahan.Syrt = originalKesalahanRecord.Syrt;
                                     kesalahan.Jab = originalKesalahanRecord.Jab;
                                 }
-                                _context.tbl_ATTKesalahan.Update(kesalahan);
                                 updatedCount++;
-
-                                Console.WriteLine($"🔄 Updated kesalahan for existing semakan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: {kesalahan.IdSemakan}");
                             }
+                            if (kesalahanRecords.Any())
+                                _context.tbl_ATTKesalahan.UpdateRange(kesalahanRecords);
                             await _context.SaveChangesAsync();
                         }
                     }
@@ -263,39 +247,38 @@ namespace HRAnalysis.Controllers
                         borangAQuery = borangAQuery.Where(x => x.Trk.Date <= dateTo.Value.Date);
 
                     var borangAResults = await borangAQuery.ToListAsync();
-                    Console.WriteLine($"📊 Found {borangAResults.Count} Borang A matches");
+
+                    // Pre-fetch all existing semakan records for Borang A to avoid N+1 queries
+                    var borangAStaffIds = borangAResults.Select(r => r.IdStaff).Distinct().ToList();
+
+                    var existingSemakanBorangAAll = await _context.tbl_ATTSemakanV1
+                        .Where(x => borangAStaffIds.Contains(x.IdStaff) &&
+                                    x.AplikasiName == "Borang A" &&
+                                    x.IdProfile == SelectedRecordId)
+                        .ToListAsync();
+
+                    var existingSemakanBorangAByUser = existingSemakanBorangAAll
+                        .Where(x => x.UpdatedBy == loggedInUsername)
+                        .ToLookup(x => (x.IdStaff, x.Trk.Date, x.IdAplikasi));
+
+                    var existingSemakanBorangAByOther = existingSemakanBorangAAll
+                        .Where(x => x.UpdatedBy != loggedInUsername)
+                        .ToLookup(x => (x.IdStaff, x.Trk.Date, x.IdAplikasi));
+
+                    // Pre-fetch all v_HRA_AttKesalahan records for Borang A lookup
+                    var allOriginalKesalahanBorangA = await _context.v_HRA_AttKesalahan
+                        .Where(v => borangAStaffIds.Contains(v.idstaff))
+                        .ToListAsync();
+                    var originalKesalahanBorangALookup = allOriginalKesalahanBorangA
+                        .ToLookup(v => (v.idstaff, v.Tarikh.Date));
 
                     foreach (var match in borangAResults)
                     {
-                        Console.WriteLine($"🔍 Processing Borang A: Staff={match.IdStaff}, Date={match.Trk:yyyy-MM-dd}");
-
-                        // ✅ MODIFIED: Check existing semakan with UpdatedBy check
-                        var existingSemakan = await _context.tbl_ATTSemakanV1
-                            .FirstOrDefaultAsync(x =>
-                                x.IdStaff == match.IdStaff &&
-                                x.Trk.Date == match.Trk.Date &&
-                                x.IdAplikasi == match.IdAplikasi &&
-                                x.AplikasiName == "Borang A" &&
-                                 x.IdProfile == SelectedRecordId &&
-                                x.UpdatedBy == loggedInUsername); // ✅ Added UpdatedBy check
+                        var key = (match.IdStaff, match.Trk.Date, match.IdAplikasi);
+                        var existingSemakan = existingSemakanBorangAByUser[key].FirstOrDefault();
 
                         if (existingSemakan == null)
                         {
-                            // ✅ Check if there's any existing record with different UpdatedBy
-                            var existingDifferentUser = await _context.tbl_ATTSemakanV1
-                                .FirstOrDefaultAsync(x =>
-                                    x.IdStaff == match.IdStaff &&
-                                    x.Trk.Date == match.Trk.Date &&
-                                    x.IdAplikasi == match.IdAplikasi &&
-                                    x.AplikasiName == "Borang A" &&
-                                     x.IdProfile == SelectedRecordId &&
-                                    x.UpdatedBy != loggedInUsername);
-
-                            if (existingDifferentUser != null)
-                            {
-                                Console.WriteLine($"⚠️ Found existing Borang A with different UpdatedBy: {existingDifferentUser.UpdatedBy}. Creating new record for {loggedInUsername}");
-                            }
-
                             var newSemakan = new tbl_ATTSemakanV1
                             {
                                 IdStaff = match.IdStaff,
@@ -311,9 +294,7 @@ namespace HRAnalysis.Controllers
                             await _context.SaveChangesAsync();
                             insertedBorangACount++;
 
-                            Console.WriteLine($"✅ Created new Borang A semakan: {match.IdStaff} | {match.Trk:yyyy-MM-dd} | UpdatedBy: {loggedInUsername} | IdSemakan: {newSemakan.IdSemakan}");
-
-                            // ✅ UPDATE ALL KESALAHAN RECORDS FOR THIS STAFF AND DATE
+                            // UPDATE ALL KESALAHAN RECORDS FOR THIS STAFF AND DATE
                             var kesalahanRecords = await _context.tbl_ATTKesalahan
                                 .Where(k => k.IdStaff == match.IdStaff &&
                                            k.Trk.Date == match.Trk.Date &&
@@ -321,16 +302,14 @@ namespace HRAnalysis.Controllers
                                            k.IdSemakan == null)
                                 .ToListAsync();
 
-                            Console.WriteLine($"📝 Found {kesalahanRecords.Count} kesalahan records to update for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
-
                             foreach (var kesalahan in kesalahanRecords)
                             {
-                                // ✅ SPECIAL HANDLING FOR "Balik Awal" - NO IdSemakan, Exclude = false
+                                // SPECIAL HANDLING FOR "Balik Awal" - NO IdSemakan, Exclude = false
                                 if (kesalahan.JenisKesalahan == "Balik Awal")
                                 {
                                     kesalahan.IdSemakan = null;
                                     kesalahan.Exclude = null; //false
-                                
+
                                 }
                                 else
                                 {
@@ -338,26 +317,22 @@ namespace HRAnalysis.Controllers
                                     kesalahan.Exclude = true;
                                 }
 
-                                // ✅ UPDATE SYRT AND JAB FROM ORIGINAL RECORD
-                                var originalKesalahanRecord = await _context.v_HRA_AttKesalahan
-                                    .FirstOrDefaultAsync(v => v.idstaff == kesalahan.IdStaff && v.Tarikh.Date == kesalahan.Trk.Date);
+                                // UPDATE SYRT AND JAB FROM ORIGINAL RECORD
+                                var originalKesalahanRecord = originalKesalahanBorangALookup[(kesalahan.IdStaff, kesalahan.Trk.Date)].FirstOrDefault();
                                 if (originalKesalahanRecord != null)
                                 {
                                     kesalahan.Syrt = originalKesalahanRecord.Syrt;
                                     kesalahan.Jab = originalKesalahanRecord.Jab;
                                 }
-                                _context.tbl_ATTKesalahan.Update(kesalahan);
                                 updatedCount++;
-
-                                Console.WriteLine($"🔄 Updated kesalahan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: {kesalahan.IdSemakan}");
                             }
+                            if (kesalahanRecords.Any())
+                                _context.tbl_ATTKesalahan.UpdateRange(kesalahanRecords);
                             await _context.SaveChangesAsync();
                         }
                         else
                         {
-                            Console.WriteLine($"ℹ️ Existing Borang A semakan found for current user: {match.IdStaff} | {match.Trk:yyyy-MM-dd} | UpdatedBy: {loggedInUsername} | IdSemakan: {existingSemakan.IdSemakan}");
-
-                            // ✅ HANDLE EXISTING SEMAKAN - UPDATE KESALAHAN RECORDS
+                            // HANDLE EXISTING SEMAKAN - UPDATE KESALAHAN RECORDS
                             bool needUpdate = false;
                             if (existingSemakan.Catatan != match.Catatan)
                             {
@@ -373,9 +348,7 @@ namespace HRAnalysis.Controllers
                             if (needUpdate)
                             {
                                 _context.tbl_ATTSemakanV1.Update(existingSemakan);
-                                await _context.SaveChangesAsync();
                                 updatedCount++;
-                                Console.WriteLine($"🔄 Updated existing Borang A semakan: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
                             }
 
                             // Update kesalahan records that don't have this IdSemakan yet
@@ -386,11 +359,9 @@ namespace HRAnalysis.Controllers
                                            (k.IdSemakan == null || k.IdSemakan != existingSemakan.IdSemakan))
                                 .ToListAsync();
 
-                            Console.WriteLine($"📝 Found {kesalahanRecords.Count} kesalahan records to update for existing semakan {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
-
                             foreach (var kesalahan in kesalahanRecords)
                             {
-                                // ✅ SPECIAL HANDLING FOR "Balik Awal" - NO IdSemakan, Exclude = false
+                                // SPECIAL HANDLING FOR "Balik Awal" - NO IdSemakan, Exclude = false
                                 if (kesalahan.JenisKesalahan == "Balik Awal")
                                 {
                                     kesalahan.IdSemakan = null;
@@ -402,19 +373,17 @@ namespace HRAnalysis.Controllers
                                     kesalahan.Exclude = true;
                                 }
 
-                                // ✅ UPDATE SYRT AND JAB FROM ORIGINAL RECORD
-                                var originalKesalahanRecord = await _context.v_HRA_AttKesalahan
-                                    .FirstOrDefaultAsync(v => v.idstaff == kesalahan.IdStaff && v.Tarikh.Date == kesalahan.Trk.Date);
+                                // UPDATE SYRT AND JAB FROM ORIGINAL RECORD
+                                var originalKesalahanRecord = originalKesalahanBorangALookup[(kesalahan.IdStaff, kesalahan.Trk.Date)].FirstOrDefault();
                                 if (originalKesalahanRecord != null)
                                 {
                                     kesalahan.Syrt = originalKesalahanRecord.Syrt;
                                     kesalahan.Jab = originalKesalahanRecord.Jab;
                                 }
-                                _context.tbl_ATTKesalahan.Update(kesalahan);
                                 updatedCount++;
-
-                                Console.WriteLine($"🔄 Updated kesalahan for existing semakan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: {kesalahan.IdSemakan}");
                             }
+                            if (kesalahanRecords.Any())
+                                _context.tbl_ATTKesalahan.UpdateRange(kesalahanRecords);
                             await _context.SaveChangesAsync();
                         }
                     }
@@ -457,22 +426,33 @@ namespace HRAnalysis.Controllers
                         borangCQuery = borangCQuery.Where(x => x.Trk.Date <= dateTo.Value.Date);
 
                     var matchResults = await borangCQuery.ToListAsync();
-                    Console.WriteLine($"📊 Found {matchResults.Count} Borang C matches");
+
+                    // Pre-fetch all existing semakan records for Borang C to avoid N+1 queries
+                    var borangCStaffIds = matchResults.Select(r => r.IdStaff).Distinct().ToList();
+
+                    var existingSemakanBorangCAll = await _context.tbl_ATTSemakanV1
+                        .Where(x => borangCStaffIds.Contains(x.IdStaff) &&
+                                    x.AplikasiName == "Borang C" &&
+                                    x.IdProfile == SelectedRecordId &&
+                                    x.UpdatedBy == loggedInUsername)
+                        .ToListAsync();
+
+                    var existingSemakanBorangCLookup = existingSemakanBorangCAll
+                        .ToLookup(x => (x.IdStaff, x.Trk.Date, x.IdAplikasi));
+
+                    // Pre-fetch all v_HRA_AttKesalahan records for Borang C lookup
+                    var allOriginalKesalahanBorangC = await _context.v_HRA_AttKesalahan
+                        .Where(v => borangCStaffIds.Contains(v.idstaff))
+                        .ToListAsync();
+                    var originalKesalahanBorangCLookup = allOriginalKesalahanBorangC
+                        .ToLookup(v => (v.idstaff, v.Tarikh.Date));
 
                     try
                     {
                         foreach (var match in matchResults)
                         {
-                            Console.WriteLine($"🔍 Processing: Staff={match.IdStaff}, Date={match.Trk:yyyy-MM-dd}");
-
-                            var existingSemakanForThisUser = await _context.tbl_ATTSemakanV1
-                                .FirstOrDefaultAsync(x =>
-                                    x.IdStaff == match.IdStaff &&
-                                    x.Trk.Date == match.Trk.Date &&
-                                    x.IdAplikasi == match.IdAplikasi &&
-                                    x.AplikasiName == "Borang C" &&
-                                     x.IdProfile == SelectedRecordId &&
-                                    x.UpdatedBy == loggedInUsername); // Check if current user already created semakan
+                            var key = (match.IdStaff, match.Trk.Date, match.IdAplikasi);
+                            var existingSemakanForThisUser = existingSemakanBorangCLookup[key].FirstOrDefault();
 
                             if (existingSemakanForThisUser == null)
                             {
@@ -499,38 +479,29 @@ namespace HRAnalysis.Controllers
                                                 k.IdSemakan == null)
                                     .ToListAsync();
 
-                                Console.WriteLine($"📝 Updating {kesalahanRecords.Count} kesalahan records");
-
                                 foreach (var kesalahan in kesalahanRecords)
                                 {
                                     kesalahan.IdSemakan = newSemakan.IdSemakan;
                                     kesalahan.Exclude = true;
 
-                                    var originalKesalahanRecord = await _context.v_HRA_AttKesalahan
-                                        .FirstOrDefaultAsync(v => v.idstaff == kesalahan.IdStaff &&
-                                                                  v.Tarikh.Date == kesalahan.Trk.Date);
+                                    var originalKesalahanRecord = originalKesalahanBorangCLookup[(kesalahan.IdStaff, kesalahan.Trk.Date)].FirstOrDefault();
                                     if (originalKesalahanRecord != null)
                                     {
                                         kesalahan.Syrt = originalKesalahanRecord.Syrt;
                                         kesalahan.Jab = originalKesalahanRecord.Jab;
                                     }
 
-                                    _context.tbl_ATTKesalahan.Update(kesalahan);
                                     updatedCount++;
                                 }
+                                if (kesalahanRecords.Any())
+                                    _context.tbl_ATTKesalahan.UpdateRange(kesalahanRecords);
 
                                 await _context.SaveChangesAsync();
-                            }
-                            else
-                            {
-                                Console.WriteLine($"✅ Skipped: semakan by {loggedInUsername} already exists for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                             }
                         }
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"❌ Error processing Borang C: {ex.Message}");
-                        Console.WriteLine($"📋 Stack trace: {ex.StackTrace}");
                         throw;
                     }
 
@@ -547,6 +518,23 @@ namespace HRAnalysis.Controllers
                             (SelectedUserIds == null || !SelectedUserIds.Any() || SelectedUserIds.Contains(t.NoPekerja)))
                         .ToListAsync();
 
+                    // Pre-fetch all existing semakan for Borang Tugasan to avoid N+1 queries in loop
+                    var tugasanStaffIds = allTugasan.Select(t => t.NoPekerja.Trim().ToLower()).Distinct().ToList();
+
+                    var existingSemakanTugasanAll = await _context.tbl_ATTSemakanV1
+                        .Where(s => s.IdProfile == SelectedRecordId &&
+                                    s.UpdatedBy == loggedInUsername)
+                        .ToListAsync();
+
+                    var existingSemakanTugasanLookup = existingSemakanTugasanAll
+                        .ToLookup(s => (s.IdStaff.Trim().ToLower(), s.Trk.Date, s.IdAplikasi));
+
+                    // Pre-fetch all v_HRA_AttKesalahan records for Tugasan lookup
+                    var allOriginalKesalahanTugasan = await _context.v_HRA_AttKesalahan
+                        .Where(v => allKesalahan.Select(k => k.IdStaff).Distinct().Contains(v.idstaff))
+                        .ToListAsync();
+                    var originalKesalahanTugasanLookup = allOriginalKesalahanTugasan
+                        .ToLookup(v => (v.idstaff, v.Tarikh.Date));
 
                     foreach (var tugasan in allTugasan)
                     {
@@ -561,13 +549,8 @@ namespace HRAnalysis.Controllers
                         {
                             double bilHari = (double)(tugasan.TarikhTamat - tugasan.TarikhMula).TotalDays + 1;
 
-                            var existingSemakan = await _context.tbl_ATTSemakanV1
-    .FirstOrDefaultAsync(s =>
-        s.IdStaff.Trim().ToLower() == tugasan.NoPekerja.Trim().ToLower() &&
-        s.Trk.Date == tugasan.TarikhMula.Date &&
-        s.IdAplikasi == tugasan.IDTugasan &&
-         s.IdProfile == SelectedRecordId &&
-        s.UpdatedBy == loggedInUsername); // ADD THIS CONDITION
+                            var tugasanKey = (tugasan.NoPekerja.Trim().ToLower(), tugasan.TarikhMula.Date, tugasan.IDTugasan);
+                            var existingSemakan = existingSemakanTugasanLookup[tugasanKey].FirstOrDefault();
 
                             if (existingSemakan != null)
                             {
@@ -604,30 +587,41 @@ namespace HRAnalysis.Controllers
 
                             await _context.SaveChangesAsync();
 
-                            // ✅ UPDATE ALL MATCHING KESALAHAN RECORDS
+                            // UPDATE ALL MATCHING KESALAHAN RECORDS
+                            // Pre-fetch all kesalahan records that need updating for this tugasan
+                            var kesalahanStaffIds = matchedKesalahanList.Select(k => k.IdStaff).Distinct().ToList();
+                            var kesalahanDates = matchedKesalahanList.Select(k => k.Trk.Date).Distinct().ToList();
+
+                            var kesalahanToUpdateList = await _context.tbl_ATTKesalahan
+                                .Where(k => kesalahanStaffIds.Contains(k.IdStaff) &&
+                                           k.IdSemakan == null)
+                                .ToListAsync();
+
+                            var kesalahanToUpdateLookup = kesalahanToUpdateList
+                                .ToLookup(k => (k.IdStaff, k.Trk.Date));
+
+                            var updatedKesalahanList = new List<tbl_ATTKesalahan>();
                             foreach (var kesalahan in matchedKesalahanList)
                             {
-                                var kesalahanToUpdate = await _context.tbl_ATTKesalahan
-                                    .FirstOrDefaultAsync(k => k.IdStaff == kesalahan.IdStaff &&
-                                                             k.Trk.Date == kesalahan.Trk.Date &&
-                                                             k.IdSemakan == null);
+                                var kesalahanToUpdate = kesalahanToUpdateLookup[(kesalahan.IdStaff, kesalahan.Trk.Date)].FirstOrDefault();
 
                                 if (kesalahanToUpdate != null)
                                 {
                                     kesalahanToUpdate.IdSemakan = existingSemakan.IdSemakan;
                                     kesalahanToUpdate.Exclude = true;
-                                    // ✅ UPDATE SYRT AND JAB FROM ORIGINAL RECORD
-                                    var originalKesalahanRecord = await _context.v_HRA_AttKesalahan
-                                        .FirstOrDefaultAsync(v => v.idstaff == kesalahanToUpdate.IdStaff && v.Tarikh.Date == kesalahanToUpdate.Trk.Date);
+                                    // UPDATE SYRT AND JAB FROM ORIGINAL RECORD
+                                    var originalKesalahanRecord = originalKesalahanTugasanLookup[(kesalahanToUpdate.IdStaff, kesalahanToUpdate.Trk.Date)].FirstOrDefault();
                                     if (originalKesalahanRecord != null)
                                     {
                                         kesalahanToUpdate.Syrt = originalKesalahanRecord.Syrt;
                                         kesalahanToUpdate.Jab = originalKesalahanRecord.Jab;
                                     }
-                                    _context.tbl_ATTKesalahan.Update(kesalahanToUpdate);
+                                    updatedKesalahanList.Add(kesalahanToUpdate);
                                     updatedCount++;
                                 }
                             }
+                            if (updatedKesalahanList.Any())
+                                _context.tbl_ATTKesalahan.UpdateRange(updatedKesalahanList);
                             await _context.SaveChangesAsync();
                         }
                     }
@@ -667,7 +661,7 @@ namespace HRAnalysis.Controllers
 
 
                                                //CUTI PETANG, KERJA PAGI
-                                               // ValOutNew logic - automatic calculation based on roster time  
+                                               // ValOutNew logic - automatic calculation based on roster time
                                                ValOutNew = cutiSkokraf.NofDays == 0.5
                                                    ? (cutiSkokraf.Stgh == "Petang"
                                                        ? att.valIn + 240  // Add 4 hours from start time for afternoon leave
@@ -699,24 +693,49 @@ namespace HRAnalysis.Controllers
                     if (dateTo.HasValue)
                         cutiSkokrafQuery = cutiSkokrafQuery.Where(x => x.Trk.Date <= dateTo.Value.Date);
 
-                    // ✅ IMPORTANT: Group by leave application AND individual date to handle multi-day leaves properly
+                    // IMPORTANT: Group by leave application AND individual date to handle multi-day leaves properly
                     var distinctMatches = await cutiSkokrafQuery
                        .GroupBy(x => new { x.IdStaff, x.TarikhMula, x.TarikhTamat, x.AplikasiName, x.Trk.Date }) // Added Trk.Date
                        .Select(g => g.First())
                        .ToListAsync();
 
+                    // Pre-fetch all existing semakan records for Cuti Skokraf to avoid N+1 queries
+                    var cutiSkokrafStaffIds = distinctMatches.Select(m => m.IdStaff).Distinct().ToList();
+
+                    var existingSemakanCutiSkokrafAll = await _context.tbl_ATTSemakanV1
+                        .Where(x => cutiSkokrafStaffIds.Contains(x.IdStaff) &&
+                                    x.AplikasiName == "Cuti Skokraf" &&
+                                    x.IdProfile == SelectedRecordId &&
+                                    x.UpdatedBy == loggedInUsername &&
+                                    x.TarikhMula.HasValue && x.TarikhTamat.HasValue)
+                        .ToListAsync();
+
+                    var existingSemakanCutiSkokrafLookup = existingSemakanCutiSkokrafAll
+                        .ToLookup(x => (x.IdStaff, TarikhMula: x.TarikhMula.Value.Date, TarikhTamat: x.TarikhTamat.Value.Date));
+
+                    // Pre-fetch duplicate cuti records counts to avoid N+1 queries
+                    var allCutiSkokrafRecords = await _context.v_HRA_ATTSemakan_CutiSkokraf
+                        .Where(c => cutiSkokrafStaffIds.Contains(c.KeyCode))
+                        .ToListAsync();
+
+                    // Pre-fetch existing penalty records for Cuti Skokraf to avoid N+1 queries
+                    var allExistingPenalties = await _context.tbl_ATTKesalahan
+                        .Where(k => cutiSkokrafStaffIds.Contains(k.IdStaff) &&
+                                    k.IdProfile == SelectedRecordId &&
+                                    (k.JenisKesalahan == "Datang Lewat" ||
+                                     k.JenisKesalahan == "Balik Awal" ||
+                                     k.JenisKesalahan == "Ponteng Separuh Hari (TimeIn)" ||
+                                     k.JenisKesalahan == "Ponteng Separuh Hari (TimeOut)"))
+                        .ToListAsync();
+
+                    var existingPenaltiesLookup = allExistingPenalties
+                        .ToLookup(k => (k.IdStaff, k.Trk.Date, k.JenisKesalahan, k.IdSemakan));
+
                     foreach (var match in distinctMatches)
                     {
-                        // ✅ MODIFIED: Check for semakan record for this specific date within the leave period
-                        var existingSemakan = await _context.tbl_ATTSemakanV1
-                            .FirstOrDefaultAsync(x =>
-                                x.IdStaff == match.IdStaff &&
-                                x.TarikhMula.HasValue && x.TarikhTamat.HasValue &&
-                                x.TarikhMula.Value.Date == match.TarikhMula.Date &&
-                                x.TarikhTamat.Value.Date == match.TarikhTamat.Date &&
-                                x.AplikasiName == "Cuti Skokraf" &&
-                                 x.IdProfile == SelectedRecordId &&
-                                x.UpdatedBy == loggedInUsername);
+                        // Check for semakan record for this specific date within the leave period
+                        var semakanKey = (match.IdStaff, TarikhMula: match.TarikhMula.Date, TarikhTamat: match.TarikhTamat.Date);
+                        var existingSemakan = existingSemakanCutiSkokrafLookup[semakanKey].FirstOrDefault();
 
                         tbl_ATTSemakanV1 semakanRecord;
                         if (existingSemakan == null)
@@ -744,8 +763,6 @@ namespace HRAnalysis.Controllers
                             _context.tbl_ATTSemakanV1.Add(semakanRecord);
                             await _context.SaveChangesAsync();
                             insertedCutiSkokrafCount++;
-
-                            System.Diagnostics.Debug.WriteLine($"✅ Created new semakan record: {match.IdStaff} | {match.TarikhMula:yyyy-MM-dd} to {match.TarikhTamat:yyyy-MM-dd} | Processing Date: {match.Trk:yyyy-MM-dd} | IdAplikasi: {match.IdAplikasi}");
                         }
                         else
                         {
@@ -793,50 +810,38 @@ namespace HRAnalysis.Controllers
                             {
                                 _context.tbl_ATTSemakanV1.Update(existingSemakan);
                                 await _context.SaveChangesAsync();
-                                System.Diagnostics.Debug.WriteLine($"🔄 Updated existing semakan record: {match.IdStaff} | {match.TarikhMula:yyyy-MM-dd} | IdAplikasi: {match.IdAplikasi}");
                             }
                         }
 
-                        // ✅ NEW LOGIC: CHECK FOR DUPLICATE DATES AND HANDLE SPECIFIC VIOLATIONS
+                        // NEW LOGIC: CHECK FOR DUPLICATE DATES AND HANDLE SPECIFIC VIOLATIONS
                         // Check if there are multiple Cuti Skokraf records for the same date
-                        // ✅ MODIFIED: Check for duplicate dates for this specific processing date
-                        var duplicateCutiRecords = await _context.v_HRA_ATTSemakan_CutiSkokraf
-                            .Where(c => c.KeyCode == match.IdStaff &&
+                        var duplicateCutiRecords = allCutiSkokrafRecords
+                            .Count(c => c.KeyCode == match.IdStaff &&
                                        c.StartDate.Date <= match.Trk.Date &&
-                                       c.EndDate.Date >= match.Trk.Date) // Check if current date falls within any leave period
-                            .CountAsync();
+                                       c.EndDate.Date >= match.Trk.Date);
 
                         bool hasDuplicateDate = duplicateCutiRecords > 1;
-
-                        if (hasDuplicateDate)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"⚠️ Duplicate date detected for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
-                        }
 
                         var kesalahanRecords = await _context.tbl_ATTKesalahan
        .Where(k => k.IdStaff == match.IdStaff &&
                   k.Trk.Date == match.Trk.Date && // Process for the specific date
                   (k.IdSemakan == null || k.IdSemakan != semakanRecord.IdSemakan) &&
-                  k.IdProfile == SelectedRecordId) // ✅ ADD THIS LINE
+                  k.IdProfile == SelectedRecordId)
        .ToListAsync();
 
                         foreach (var kesalahan in kesalahanRecords)
                         {
-                            // ✅ SPECIAL HANDLING FOR DUPLICATE DATES
+                            // SPECIAL HANDLING FOR DUPLICATE DATES
                             if (hasDuplicateDate && (kesalahan.JenisKesalahan == "Datang Lewat" || kesalahan.JenisKesalahan == "Balik Awal"))
                             {
                                 // For duplicate dates with "Datang Lewat" or "Balik Awal", do NOT add IdSemakan and set Exclude to False
                                 kesalahan.IdSemakan = null;
                                 kesalahan.Exclude = null;
-
-                                System.Diagnostics.Debug.WriteLine($"🔄 Duplicate date - NOT linking kesalahan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: NULL | Exclude: False");
                             }
                             else
                             {
                                 kesalahan.IdSemakan = semakanRecord.IdSemakan;
                                 kesalahan.Exclude = true;
-
-                                System.Diagnostics.Debug.WriteLine($"🔄 Normal processing - linking kesalahan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan} | IdSemakan: {kesalahan.IdSemakan} | Exclude: True");
                             }
 
                             // Update staff details if missing
@@ -845,16 +850,15 @@ namespace HRAnalysis.Controllers
                             if (string.IsNullOrEmpty(kesalahan.Bhgn)) kesalahan.Bhgn = match.Bhgn ?? "";
                             if (string.IsNullOrEmpty(kesalahan.Jaw)) kesalahan.Jaw = match.Jaw ?? "";
 
-                            _context.tbl_ATTKesalahan.Update(kesalahan);
                             updatedCount++;
                         }
                         if (kesalahanRecords.Any())
                         {
+                            _context.tbl_ATTKesalahan.UpdateRange(kesalahanRecords);
                             await _context.SaveChangesAsync();
-                            System.Diagnostics.Debug.WriteLine($"✅ Updated {kesalahanRecords.Count} kesalahan records for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                         }
 
-                        // ✅ CHECK IF ATTENDANCE IS BETTER THAN EXPECTED (SHOULD REMOVE RECORDS) - Only if NOT duplicate date
+                        // CHECK IF ATTENDANCE IS BETTER THAN EXPECTED (SHOULD REMOVE RECORDS) - Only if NOT duplicate date
                         bool shouldRemoveRecord = false;
 
                         if (!hasDuplicateDate && match.ACTValInNew.HasValue && match.ACTValOutNew.HasValue &&
@@ -867,57 +871,51 @@ namespace HRAnalysis.Controllers
                             if (cameEarlier && leftLater)
                             {
                                 shouldRemoveRecord = true;
-                                System.Diagnostics.Debug.WriteLine($"🧹 Staff performed better than expected - will remove records: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
-                                System.Diagnostics.Debug.WriteLine($"   Expected: In={match.ValInNew}, Out={match.ValOutNew}");
-                                System.Diagnostics.Debug.WriteLine($"   Actual: In={match.ACTValInNew}, Out={match.ACTValOutNew}");
                             }
                         }
 
                         if (shouldRemoveRecord)
                         {
-                            // ✅ REMOVE KESALAHAN RECORDS FOR THIS STAFF AND DATE
+                            // REMOVE KESALAHAN RECORDS FOR THIS STAFF AND DATE
                             var kesalahanToRemove = await _context.tbl_ATTKesalahan
       .Where(k => k.IdStaff == match.IdStaff &&
                  k.Trk.Date == match.Trk.Date &&
                  k.IdSemakan == semakanRecord.IdSemakan &&
-                 k.IdProfile == SelectedRecordId) // ✅ ADD THIS LINE
+                 k.IdProfile == SelectedRecordId)
       .ToListAsync();
 
                             if (kesalahanToRemove.Any())
                             {
                                 _context.tbl_ATTKesalahan.RemoveRange(kesalahanToRemove);
                                 await _context.SaveChangesAsync();
-                                System.Diagnostics.Debug.WriteLine($"🗑️ Removed {kesalahanToRemove.Count} kesalahan records for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                             }
 
-                            // ✅ REMOVE SEMAKAN RECORD
+                            // REMOVE SEMAKAN RECORD
                             _context.tbl_ATTSemakanV1.Remove(semakanRecord);
                             await _context.SaveChangesAsync();
-                            System.Diagnostics.Debug.WriteLine($"🗑️ Removed semakan record for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                         }
                         else
                         {
-                            // ✅ ENHANCED PENALTY RECORDS CREATION WITH PONTENG SEPARUH HARI DETECTION
+                            // ENHANCED PENALTY RECORDS CREATION WITH PONTENG SEPARUH HARI DETECTION
                             if (!hasDuplicateDate && match.BilHari == 0.5 && match.ACTValInNew.HasValue && match.ACTValOutNew.HasValue &&
                                 match.ValInNew.HasValue && match.ValOutNew.HasValue)
                             {
                                 var penaltyRecords = new List<tbl_ATTKesalahan>();
 
-                                // ✅ SPECIAL CASE: Check if came earlier AND left later (good performance)
+                                // SPECIAL CASE: Check if came earlier AND left later (good performance)
                                 bool cameEarlier = match.ACTValInNew.Value < match.ValInNew.Value;
                                 bool leftLater = match.ACTValOutNew.Value > match.ValOutNew.Value;
 
                                 if (cameEarlier && leftLater)
                                 {
                                     // Staff performed better than expected - keep IdSemakan and set Exclude = true
-                                    System.Diagnostics.Debug.WriteLine($"✅ Staff performed better than expected: {match.IdStaff} | {match.Trk:yyyy-MM-dd} - keeping IdSemakan and setting Exclude = true");
 
                                     // Update existing kesalahan records to keep IdSemakan and set Exclude = true
                                     var existingKesalahan = await _context.tbl_ATTKesalahan
      .Where(k => k.IdStaff == match.IdStaff &&
                 k.Trk.Date == match.Trk.Date &&
                 (k.IdSemakan == null || k.IdSemakan != semakanRecord.IdSemakan) &&
-                k.IdProfile == SelectedRecordId) // ✅ ADD THIS LINE
+                k.IdProfile == SelectedRecordId)
      .ToListAsync();
 
 
@@ -925,17 +923,17 @@ namespace HRAnalysis.Controllers
                                     {
                                         kesalahan.IdSemakan = semakanRecord.IdSemakan;
                                         kesalahan.Exclude = true;
-                                        _context.tbl_ATTKesalahan.Update(kesalahan);
                                     }
 
                                     if (existingKesalahan.Any())
                                     {
+                                        _context.tbl_ATTKesalahan.UpdateRange(existingKesalahan);
                                         await _context.SaveChangesAsync();
                                     }
                                 }
                                 else
                                 {
-                                    // ✅ CHECK FOR MORNING VIOLATIONS (LATE ARRIVAL)
+                                    // CHECK FOR MORNING VIOLATIONS (LATE ARRIVAL)
                                     if (match.ACTValInNew > match.ValInNew)
                                     {
                                         var violation = match.ACTValInNew.Value - match.ValInNew.Value;
@@ -951,13 +949,9 @@ namespace HRAnalysis.Controllers
                                             jenisKesalahan = "Datang Lewat";
                                         }
 
-                                        // Check if penalty record already exists
-                                        var existingPenalty = await _context.tbl_ATTKesalahan
-     .FirstOrDefaultAsync(k => k.IdStaff == match.IdStaff &&
-                              k.Trk.Date == match.Trk.Date &&
-                              k.JenisKesalahan == jenisKesalahan &&
-                              k.IdSemakan == semakanRecord.IdSemakan &&
-                              k.IdProfile == SelectedRecordId);
+                                        // Check if penalty record already exists (use pre-fetched lookup)
+                                        var penaltyKey = (match.IdStaff, match.Trk.Date, jenisKesalahan, (int?)semakanRecord.IdSemakan);
+                                        var existingPenalty = existingPenaltiesLookup[penaltyKey].FirstOrDefault();
 
                                         if (existingPenalty == null)
                                         {
@@ -975,12 +969,10 @@ namespace HRAnalysis.Controllers
                                                 Jaw = match.Jaw ?? "",
                                                 IdProfile = SelectedRecordId
                                             });
-
-                                            System.Diagnostics.Debug.WriteLine($"🚨 Will create penalty record: {match.IdStaff} | {match.Trk:yyyy-MM-dd} | {jenisKesalahan} | Violation: {violation} minutes");
                                         }
                                     }
 
-                                    // ✅ CHECK FOR EVENING VIOLATIONS (EARLY DEPARTURE)
+                                    // CHECK FOR EVENING VIOLATIONS (EARLY DEPARTURE)
                                     if (match.ACTValOutNew < match.ValOutNew)
                                     {
                                         var violation = match.ValOutNew.Value - match.ACTValOutNew.Value;
@@ -996,13 +988,9 @@ namespace HRAnalysis.Controllers
                                             jenisKesalahan = "Balik Awal";
                                         }
 
-                                        // Check if penalty record already exists
-                                        var existingPenalty = await _context.tbl_ATTKesalahan
-      .FirstOrDefaultAsync(k => k.IdStaff == match.IdStaff &&
-                               k.Trk.Date == match.Trk.Date &&
-                               k.JenisKesalahan == jenisKesalahan &&
-                               k.IdSemakan == semakanRecord.IdSemakan &&
-                               k.IdProfile == SelectedRecordId); 
+                                        // Check if penalty record already exists (use pre-fetched lookup)
+                                        var penaltyKey = (match.IdStaff, match.Trk.Date, jenisKesalahan, (int?)semakanRecord.IdSemakan);
+                                        var existingPenalty = existingPenaltiesLookup[penaltyKey].FirstOrDefault();
 
                                         if (existingPenalty == null)
                                         {
@@ -1020,8 +1008,6 @@ namespace HRAnalysis.Controllers
                                                 Jaw = match.Jaw ?? "",
                                                 IdProfile = SelectedRecordId
                                             });
-
-                                            System.Diagnostics.Debug.WriteLine($"🚨 Will create penalty record: {match.IdStaff} | {match.Trk:yyyy-MM-dd} | {jenisKesalahan} | Violation: {violation} minutes");
                                         }
                                     }
 
@@ -1030,45 +1016,50 @@ namespace HRAnalysis.Controllers
                                     {
                                         _context.tbl_ATTKesalahan.AddRange(penaltyRecords);
                                         await _context.SaveChangesAsync();
-
-                                        System.Diagnostics.Debug.WriteLine($"✅ Created {penaltyRecords.Count} penalty records for {match.IdStaff} on {match.Trk:yyyy-MM-dd}");
                                     }
                                 }
-                            }
-                            else if (match.BilHari == 1.0)
-                            {
-                                // For full day leave, no penalty records should be created
-                                System.Diagnostics.Debug.WriteLine($"ℹ️ Full day leave - no penalty calculation needed: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
-                            }
-                            else if (hasDuplicateDate)
-                            {
-                                System.Diagnostics.Debug.WriteLine($"ℹ️ Duplicate date detected - penalty calculation skipped: {match.IdStaff} | {match.Trk:yyyy-MM-dd}");
                             }
                         }
                     }
 
-                    // ✅ ENHANCED LOGIC FOR EXISTING "Ponteng Separuh Hari" RECORDS - NEW SCENARIO
+                    // ENHANCED LOGIC FOR EXISTING "Ponteng Separuh Hari" RECORDS - NEW SCENARIO
                     var pontengSeparuhHariRecords = await _context.tbl_ATTKesalahan
       .Where(k => (k.JenisKesalahan == "Ponteng Separuh Hari (TimeIn)" ||
                    k.JenisKesalahan == "Ponteng Separuh Hari (TimeOut)") &&
-                  k.IdProfile == SelectedRecordId) // ✅ ADD THIS LINE
+                  k.IdProfile == SelectedRecordId)
       .ToListAsync();
+
+                    // Pre-fetch all semakan records needed for ponteng processing to avoid N+1
+                    var pontengSemakanIds = pontengSeparuhHariRecords
+                        .Where(k => k.IdSemakan.HasValue)
+                        .Select(k => k.IdSemakan.Value)
+                        .Distinct()
+                        .ToList();
+
+                    var pontengSemakanRecords = await _context.tbl_ATTSemakanV1
+                        .Where(s => pontengSemakanIds.Contains(s.IdSemakan) &&
+                                    s.IdProfile == SelectedRecordId)
+                        .ToListAsync();
+
+                    var pontengSemakanLookup = pontengSemakanRecords
+                        .ToDictionary(s => s.IdSemakan);
 
                     foreach (var kesalahan in pontengSeparuhHariRecords)
                     {
-                        var semakan = await _context.tbl_ATTSemakanV1
-        .FirstOrDefaultAsync(s => s.IdSemakan == kesalahan.IdSemakan &&
-                                 s.IdProfile == SelectedRecordId);
+                        tbl_ATTSemakanV1 semakan = null;
+                        if (kesalahan.IdSemakan.HasValue)
+                        {
+                            pontengSemakanLookup.TryGetValue(kesalahan.IdSemakan.Value, out semakan);
+                        }
 
                         if (semakan == null)
                         {
-                            System.Diagnostics.Debug.WriteLine($"⚠️ Skipping Ponteng Separuh Hari record with no matching semakan: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd}");
                             continue;
                         }
 
                         var newKesalahanRecords = new List<tbl_ATTKesalahan>();
 
-                        // ✅ CHECK FOR PONTENG SEPARUH HARI (TIMEIN) VIOLATIONS
+                        // CHECK FOR PONTENG SEPARUH HARI (TIMEIN) VIOLATIONS
                         if (kesalahan.JenisKesalahan == "Ponteng Separuh Hari (TimeIn)" &&
                             semakan.ACTValInNEW.HasValue && semakan.valInNEW.HasValue)
                         {
@@ -1100,8 +1091,6 @@ namespace HRAnalysis.Controllers
                                     };
 
                                     newKesalahanRecords.Add(datangLewatRecord);
-
-                                    System.Diagnostics.Debug.WriteLine($"🔄 Keeping Ponteng Separuh Hari (TimeIn) with IdSemakan and Exclude=True, adding Datang Lewat record: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | Violation: {violation} minutes");
                                 }
                                 // If violation > 120, keep as "Ponteng Separuh Hari (TimeIn)" with existing IdSemakan and Exclude
                             }
@@ -1110,11 +1099,10 @@ namespace HRAnalysis.Controllers
                                 // Actual time is better than expected, keep IdSemakan and set Exclude = True
                                 kesalahan.IdSemakan = semakan.IdSemakan;
                                 kesalahan.Exclude = true;
-                                System.Diagnostics.Debug.WriteLine($"🔄 Keeping IdSemakan and setting Exclude=True for improved performance: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan}");
                             }
                         }
 
-                        // ✅ CHECK FOR PONTENG SEPARUH HARI (TIMEOUT) VIOLATIONS
+                        // CHECK FOR PONTENG SEPARUH HARI (TIMEOUT) VIOLATIONS
                         if (kesalahan.JenisKesalahan == "Ponteng Separuh Hari (TimeOut)" &&
                             semakan.ACTValOutNEW.HasValue && semakan.valOutNEW.HasValue)
                         {
@@ -1145,8 +1133,6 @@ namespace HRAnalysis.Controllers
                                     };
 
                                     newKesalahanRecords.Add(balikAwalRecord);
-
-                                    System.Diagnostics.Debug.WriteLine($"🔄 Keeping Ponteng Separuh Hari (TimeOut) with IdSemakan and Exclude=True, adding Balik Awal record: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | Violation: {violation} minutes");
                                 }
                                 // If violation > 120, keep as "Ponteng Separuh Hari (TimeOut)" with existing IdSemakan and Exclude
                             }
@@ -1155,7 +1141,6 @@ namespace HRAnalysis.Controllers
                                 // Actual time is better than expected, keep IdSemakan and set Exclude = True
                                 kesalahan.IdSemakan = semakan.IdSemakan;
                                 kesalahan.Exclude = true;
-                                System.Diagnostics.Debug.WriteLine($"🔄 Keeping IdSemakan and setting Exclude=True for improved performance: {kesalahan.IdStaff} | {kesalahan.Trk:yyyy-MM-dd} | {kesalahan.JenisKesalahan}");
                             }
                         }
 
@@ -1166,15 +1151,10 @@ namespace HRAnalysis.Controllers
                         if (newKesalahanRecords.Any())
                         {
                             _context.tbl_ATTKesalahan.AddRange(newKesalahanRecords);
-                            System.Diagnostics.Debug.WriteLine($"✅ Added {newKesalahanRecords.Count} new kesalahan records for {kesalahan.IdStaff} on {kesalahan.Trk:yyyy-MM-dd}");
                         }
 
                         await _context.SaveChangesAsync();
                     }
-
-                    System.Diagnostics.Debug.WriteLine($"📊 Cuti Skokraf Processing Summary:");
-                    System.Diagnostics.Debug.WriteLine($"   - New semakan records created: {insertedCutiSkokrafCount}");
-                    System.Diagnostics.Debug.WriteLine($"   - Kesalahan records updated: {updatedCount}");
 
                     await transaction.CommitAsync();
 
@@ -1215,7 +1195,7 @@ namespace HRAnalysis.Controllers
                 SelectedUserIds = SelectedUserIds,
                 UpdatedBy = loggedInUsername,
                 id = SelectedRecordId,
-                skipDeletion = true  // 🆕 Skip deletion when coming from ProcessSemakan
+                skipDeletion = true  // Skip deletion when coming from ProcessSemakan
             });
         }
     }
